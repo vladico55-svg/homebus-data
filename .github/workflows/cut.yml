@@ -1,0 +1,28 @@
+name: Нарезка расписания
+on:
+  schedule:
+    - cron: '17 1 * * *'     # каждую ночь ~03:17 по Израилю (после того как Минтранс выложил новый архив)
+  workflow_dispatch: {}
+permissions:
+  contents: write
+jobs:
+  cut:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Скачать архив Минтранса
+        run: curl -fsSL --retry 5 --retry-delay 30 -o gtfs.zip https://gtfs.mot.gov.il/gtfsfiles/israel-public-transportation.zip
+      - name: Нарезать по районам на 7 дней
+        run: python3 tools/cut.py gtfs.zip out 7
+      - name: Выложить файлы (выпуск «data»)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view data >/dev/null 2>&1 || gh release create data --title "Расписание" --notes "Файлы расписания для приложения. Обновляются каждую ночь."
+          gh release upload data out/* --clobber
+          # старые дни убираем
+          keep=$(ls out)
+          for a in $(gh release view data --json assets -q '.assets[].name'); do
+            echo "$keep" | grep -qx "$a" || gh release delete-asset data "$a" -y
+          done
