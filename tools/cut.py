@@ -27,8 +27,8 @@ r = rd('stops.txt'); h = next(r); stops = {}
 for row in r: stops[row[0]] = (row[1], row[2], float(row[4]), float(row[5]))
 r = rd('routes.txt'); h = next(r); rinfo = {}
 for row in r: rinfo[row[0]] = (int(row[1] or 0), row[2], row[3], int(row[5] or 3))
-r = rd('trips.txt'); h = next(r); trip_route = {}; trip_srv = {}
-for row in r: trip_route[row[2]] = row[0]; trip_srv[row[2]] = row[1]
+r = rd('trips.txt'); h = next(r); trip_route = {}; trip_srv = {}; trip_shape = {}
+for row in r: trip_route[row[2]] = row[0]; trip_srv[row[2]] = row[1]; trip_shape[row[2]] = int(row[5] or 0)
 
 today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=2))).date()
 days = [today + datetime.timedelta(d) for d in range(DAYS)]
@@ -67,7 +67,7 @@ for reg, box in REGIONS.items():
         out = {t: trips[t] for t in touch if trip_srv[t] in active[ds]}
         used = sorted({s for v in out.values() for s, _, _ in v}); si = {s: i for i, s in enumerate(used)}
         routes = sorted({trip_route[t] for t in out}); ri = {x: i for i, x in enumerate(routes)}
-        b = bytearray(b'HB1'); vint(int(ds), b)
+        b = bytearray(b'HB2'); vint(int(ds), b)   # HB2: у каждого рейса — номер линии на карте (shape)
         vint(len(used), b)
         for s in used:
             code, name, la, lo = stops[s]
@@ -77,7 +77,7 @@ for reg, box in REGIONS.items():
             op, sh, lng, ty = rinfo[x]; vint(int(x), b); vint(op, b); vint(ty, b); vstr(sh, b); vstr(lng, b)
         vint(len(out), b)
         for t, v in sorted(out.items(), key=lambda kv: (ri[trip_route[kv[0]]], kv[1][0][1])):
-            vint(ri[trip_route[t]], b); vint(len(v), b); prev = 0; pt = 0
+            vint(ri[trip_route[t]], b); vint(trip_shape.get(t, 0), b); vint(len(v), b); prev = 0; pt = 0
             for s, tm, fl in v:
                 dd = si[s] - prev; vint(dd * 2 if dd >= 0 else -dd * 2 - 1, b); prev = si[s]
                 vint(max(0, tm - pt), b); pt = tm; vint(fl, b)
@@ -86,4 +86,42 @@ for reg, box in REGIONS.items():
         open(os.path.join(OUT, name), 'wb').write(g)
         index['files'][name] = len(g)
         print(name, len(out), 'рейсов', round(len(g) / 1e6, 2), 'МБ', flush=True)
+# линии маршрутов на карте (официальные, от Минтранса): по району, упрощённые до ~6 м
+def dp(a, eps=0.00006):
+    if len(a) < 3: return a
+    res = [False] * len(a); res[0] = res[-1] = True; st = [(0, len(a) - 1)]
+    while st:
+        i, j = st.pop(); (x1, y1), (x2, y2) = a[i], a[j]; best = -1; bk = -1
+        dx, dy = x2 - x1, y2 - y1; L = dx * dx + dy * dy
+        for k in range(i + 1, j):
+            x, y = a[k]
+            if L == 0: d = (x - x1) ** 2 + (y - y1) ** 2
+            else:
+                t = max(0, min(1, ((x - x1) * dx + (y - y1) * dy) / L)); d = (x1 + t * dx - x) ** 2 + (y1 + t * dy - y) ** 2
+            if d > best: best = d; bk = k
+        if best > eps * eps: res[bk] = True; st += [(i, bk), (bk, j)]
+    return [p for p, f in zip(a, res) if f]
+need = {}
+for reg, box in REGIONS.items():
+    inbox = {k for k, v in stops.items() if box[0] <= v[2] <= box[2] and box[1] <= v[3] <= box[3]}
+    need[reg] = {trip_shape[t] for t, v in trips.items() if trip_shape.get(t) and any(s in inbox for s, _, _ in v)}
+allneed = set().union(*need.values())
+shapes = {}; r = rd('shapes.txt'); h = next(r); cur = None; arr = []
+for row in r:
+    sid = int(row[0])
+    if sid != cur:
+        if cur in allneed: shapes[cur] = arr
+        cur = sid; arr = []
+    if sid in allneed: arr.append((float(row[1]), float(row[2])))
+if cur in allneed: shapes[cur] = arr
+for reg in REGIONS:
+    b = bytearray(b'HS1'); ids = sorted(need[reg] & shapes.keys()); vint(len(ids), b)
+    for sid in ids:
+        pts = dp(shapes[sid]); vint(sid, b); vint(len(pts), b); pla = plo = 0
+        for la, lo in pts:
+            x = int(round(la * 1e5)); y = int(round(lo * 1e5)); d1 = x - pla; d2 = y - plo; pla, plo = x, y
+            vint(d1 * 2 if d1 >= 0 else -d1 * 2 - 1, b); vint(d2 * 2 if d2 >= 0 else -d2 * 2 - 1, b)
+    name = f'{reg}-shapes.hb.gz'; g = gzip.compress(bytes(b), 9)
+    open(os.path.join(OUT, name), 'wb').write(g); index['files'][name] = len(g)
+    print(name, len(ids), 'линий', round(len(g) / 1e6, 2), 'МБ', flush=True)
 json.dump(index, open(os.path.join(OUT, 'index.json'), 'w'), indent=1)
