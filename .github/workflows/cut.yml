@@ -3,6 +3,9 @@ on:
   schedule:
     - cron: '17 1 * * *'     # каждую ночь ~03:17 по Израилю (после того как Минтранс выложил новый архив)
   workflow_dispatch: {}
+  push:                      # после изменения скрипта — сразу нарезать заново
+    branches: [main]
+    paths: ['tools/**', '.github/workflows/**']
 permissions:
   contents: write
 jobs:
