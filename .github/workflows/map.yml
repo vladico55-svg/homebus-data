@@ -1,0 +1,45 @@
+name: Карта Израиля (Protomaps)
+on:
+  schedule:
+    - cron: '41 2 3 * *'     # раз в месяц
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths: ['tools/map/**', '.github/workflows/map.yml']
+permissions:
+  contents: write
+jobs:
+  map:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Программа pmtiles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download -R protomaps/go-pmtiles -p '*Linux_x86_64.tar.gz' -O pm.tgz
+          tar xzf pm.tgz pmtiles && ./pmtiles version
+      - name: Вырезать Израиль из свежей карты мира
+        run: |
+          KEY=$(curl -fsSL https://build-metadata.protomaps.dev/builds.json | jq -r 'map(.key) | sort | last')
+          echo "сборка: $KEY"
+          ./pmtiles extract "https://build.protomaps.com/$KEY" israel.pmtiles --bbox=34.15,29.40,35.95,33.40 --maxzoom=15 --download-threads=8
+          ls -la israel.pmtiles
+          ./pmtiles show israel.pmtiles | head -30
+      - name: Стиль (подписи на иврите)
+        run: |
+          cd tools/map && npm init -y >/dev/null && npm i @protomaps/basemaps@latest >/dev/null
+          node style.mjs ../../style-light.json
+      - name: Выложить (выпуск «map»)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view map >/dev/null 2>&1 || gh release create map --title "Карта" --notes "Карта Израиля для приложения (Protomaps). Обновляется раз в месяц."
+          gh release upload map israel.pmtiles style-light.json --clobber
+      - name: Стиль — в репозиторий (для сборки приложения)
+        run: |
+          mkdir -p map && cp style-light.json map/style-light.json
+          git config user.name "homebus-bot" && git config user.email "bot@users.noreply.github.com"
+          git add map/style-light.json
+          git diff --cached --quiet || (git commit -m "Стиль карты обновлён [skip ci]" && git push)
