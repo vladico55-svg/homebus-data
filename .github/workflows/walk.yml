@@ -1,0 +1,31 @@
+name: Пешеходная сеть Израиля
+on:
+  schedule:
+    - cron: '23 3 5 * *'     # раз в месяц
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths: ['tools/walk/**', '.github/workflows/walk.yml']
+permissions:
+  contents: write
+jobs:
+  walk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Карта OpenStreetMap (Израиль)
+        run: |
+          curl -fsSL -o il.osm.pbf https://download.geofabrik.de/asia/israel-and-palestine-latest.osm.pbf
+          ls -la il.osm.pbf
+      - name: Собрать пешеходную сеть
+        run: |
+          pip install -q osmium
+          python3 tools/walk/build.py il.osm.pbf walk.bin
+          ls -la walk.bin
+      - name: Выложить (выпуск «map»)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view map >/dev/null 2>&1 || gh release create map --title "Карта" --notes "Карта Израиля для приложения."
+          gh release upload map walk.bin --clobber
